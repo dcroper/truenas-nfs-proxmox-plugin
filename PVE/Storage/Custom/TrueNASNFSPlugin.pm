@@ -163,14 +163,40 @@ sub _connect {
 sub _call {
     my ($scfg, $method, @params) = @_;
     my $k = $scfg->{tn_host};
+    my $res;
     for my $try (1, 2) {
         $CONN{$k} //= _connect($scfg);
         my @r = eval { _rpc_raw($CONN{$k}, $method, \@params) };
-        return $r[0] if !$@;
+        if (!$@) { $res = $r[0]; last; }
         my $err = $@;
         delete $CONN{$k};                       # drop and retry once on transport errors
         die $err if $try == 2 || $err =~ /^TrueNAS /;
     }
+    # A bare integer from a non-query method is a background job id: wait for it.
+    if ($method !~ /\.(?:query|get_instance)$/ && defined $res && !ref($res) && $res =~ /^\d+$/) {
+        return _wait_job($scfg, $method, $res);
+    }
+    return $res;
+}
+
+sub _wait_job {
+    my ($scfg, $method, $job_id, $timeout) = @_;
+    $timeout //= 300;
+    my $waited = 0;
+    my $delay  = 0.2;
+    while ($waited < $timeout) {
+        my $jobs = _call($scfg, 'core.get_jobs', [ [ 'id', '=', $job_id + 0 ] ]);
+        my $job = $jobs && ref $jobs eq 'ARRAY' ? $jobs->[0] : undef;
+        if ($job) {
+            return $job->{result} if $job->{state} eq 'SUCCESS';
+            die "TrueNAS $method job $job_id failed: " . ($job->{error} // 'unknown error') . "\n"
+                if $job->{state} eq 'FAILED' || $job->{state} eq 'ABORTED';
+        }
+        select(undef, undef, undef, $delay);
+        $waited += $delay;
+        $delay = $delay < 2 ? $delay * 2 : 2;
+    }
+    die "TrueNAS $method job $job_id did not finish within ${timeout}s\n";
 }
 
 # ---------- helpers ----------

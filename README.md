@@ -56,7 +56,6 @@ On the node: `mount | grep /mnt/pve/tn1` and `pvesm list tn1`.
 
 ## Known gaps
 - Untested. TrueNAS method names and result fields come from the TrueNAS plugin and docs.
-- Calls that TrueNAS runs as background jobs are not awaited.
 - No backup/ISO content, no VM disks.
 
 ## License
