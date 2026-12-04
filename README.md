@@ -51,6 +51,16 @@ Use the command line. The web UI may list the type on newer Proxmox, untested.
 | `--nodes pve1,pve2` | Optional. Limit the storage to these nodes. |
 | `--disable 1` | Optional. Turn the storage off without removing it. |
 
+## Update
+Run the install command again on each node. It replaces the plugin file and restarts the Proxmox services. The storage settings, the API key file, running containers and mounted disks are not touched.
+
+## Uninstall
+1. Move or delete every container disk on the storage.
+2. `pvesm remove tn1` (this also deletes the API key file).
+3. On each node: `rm /usr/share/perl5/PVE/Storage/Custom/TrueNASNFSPlugin.pm`, then `systemctl restart pvedaemon pveproxy pvestatd pvescheduler`.
+
+Removing the storage does not delete datasets or shares on TrueNAS. Delete leftovers there by hand.
+
 ## Test
     pvesm status                              # tn1 should be active, with sizes
     pct create 900 local:vztmpl/<template>.tar.zst --rootfs tn1:4 --unprivileged 1
