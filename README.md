@@ -22,10 +22,7 @@ One line, as root (add `REF=v0.1.0` to pin a version):
 
     curl -fsSL https://raw.githubusercontent.com/dcroper/truenas-nfs-proxmox-plugin/main/install.sh | sh
 
-Check the plugin API version is accepted by your Proxmox:
-
-    perl -MPVE::Storage -e 'print PVE::Storage::APIVER, " ", PVE::Storage::APIAGE, "\n"'
-    # `sub api` in the plugin (11) must be between APIVER-APIAGE and APIVER.
+The script checks that this is a Proxmox node, that the Perl modules exist, and that the plugin API version is accepted. If a check fails, it stops and installs nothing.
 
 Manual install: copy `PVE/Storage/Custom/TrueNASNFSPlugin.pm` to
 `/usr/share/perl5/PVE/Storage/Custom/`, then
