@@ -63,6 +63,7 @@ On the node: `mount | grep /mnt/pve/tn1` and `pvesm list tn1`.
         {tn_host=>"10.0.0.5", tn_apikey=>"KEY", tn_verify_tls=>0}, "core.ping"))'
 
 ## Known gaps
+- Proxmox storage API: the plugin reports Proxmox's own version when it is 11 to 17 (checked against pve-storage's ApiChangeLog), and still loads on a newer Proxmox that is backward compatible with 17.
 - Untested. TrueNAS method names and result fields come from the TrueNAS plugin and docs.
 - No backup/ISO content, no VM disks.
 

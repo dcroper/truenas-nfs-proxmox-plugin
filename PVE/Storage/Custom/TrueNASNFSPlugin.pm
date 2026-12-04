@@ -25,7 +25,21 @@ use PVE::Storage::Plugin;
 
 use base qw(PVE::Storage::Plugin);
 
-sub api  { return 11; }   # adjust to your PVE storage API version
+# Storage API version. Reviewed against pve-storage's ApiChangeLog for versions 11 to 17:
+# nothing in 12-16 touches a container-only plugin, and 17 only changes volume types
+# (see parse_volname). Report Proxmox's own version when it is inside that range.
+use constant API_MIN    => 11;
+use constant API_TESTED => 17;
+
+sub api {
+    my ($ver, $age) = eval { require PVE::Storage; (PVE::Storage::APIVER(), PVE::Storage::APIAGE()) };
+    return API_MIN if !defined $ver;
+    return $ver if $ver >= API_MIN && $ver <= API_TESTED;
+    # Newer Proxmox that is still backward compatible with the version we tested.
+    return API_TESTED if $ver > API_TESTED && $ver - $age <= API_TESTED;
+    return API_MIN;   # out of range: Proxmox refuses to load the plugin
+}
+
 sub type { return 'truenasnfs'; }
 
 sub plugindata {
@@ -33,15 +47,17 @@ sub plugindata {
         content => [ { rootdir => 1 }, { rootdir => 1 } ],
         format  => [ { subvol => 1 },  'subvol' ],
         'sensitive-properties' => { tn_apikey => 1 },   # stored in a root-only file
+        'advanced-properties'  => { tn_verify_tls => 1 },
+        meta => { 'display-name' => 'TrueNAS NFS' },   # web UI, newer Proxmox only
     };
 }
 
 sub properties {
     return {
-        tn_host       => { description => "TrueNAS host or IPv4.", type => 'string' },
-        tn_apikey     => { description => "TrueNAS API key.", type => 'string', sensitive => 1, maxLength => 512 },
-        tn_parent     => { description => "Parent dataset, e.g. tank/pve.", type => 'string' },
-        tn_verify_tls => { description => "Verify the TrueNAS TLS certificate.", type => 'boolean', default => 1 },
+        tn_host       => { title => 'TrueNAS host', description => "TrueNAS host or IPv4.", type => 'string' },
+        tn_apikey     => { title => 'API key', description => "TrueNAS API key.", type => 'string', sensitive => 1, maxLength => 512 },
+        tn_parent     => { title => 'Parent dataset', description => "Parent dataset, e.g. tank/pve.", type => 'string' },
+        tn_verify_tls => { title => 'Verify TLS certificate', description => "Verify the TrueNAS TLS certificate.", type => 'boolean', default => 1 },
     };
 }
 
@@ -338,16 +354,19 @@ sub _umount_vol {
 
 sub parse_volname {
     my ($class, $volname) = @_;
-    return ('rootdir', $1, $2, undef, undef, undef, 'subvol')
-        if $volname =~ m!^(subvol-(\d+)-[a-zA-Z0-9_\-]+)$!;
+    if ($volname =~ m!^(subvol-(\d+)-[a-zA-Z0-9_\-]+)$!) {
+        # Like the in-tree ZFS plugin: 'images' before API 17, 'ct-vol' from 17 on.
+        my $vtype = $class->can('guest_volume_vtype') ? $class->guest_volume_vtype('subvol', $1) : 'images';
+        return ($vtype, $1, $2, undef, undef, undef, 'subvol');
+    }
     die "unable to parse volume name '$volname'\n";
 }
 
 sub path {
     my ($class, $scfg, $volname, $storeid, $snapname) = @_;
     die "snapshots are not supported\n" if defined $snapname;
-    my (undef, $name, $vmid) = $class->parse_volname($volname);
-    return ($class->_localpath($scfg, $storeid, $name), $vmid, 'rootdir');
+    my ($vtype, $name, $vmid) = $class->parse_volname($volname);
+    return ($class->_localpath($scfg, $storeid, $name), $vmid, $vtype);
 }
 
 sub alloc_image {
