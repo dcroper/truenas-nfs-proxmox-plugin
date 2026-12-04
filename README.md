@@ -37,7 +37,7 @@ Manual install: copy `PVE/Storage/Custom/TrueNASNFSPlugin.pm` to
 | `truenasnfs` | Storage type. Must be exactly this. |
 | `tn1` | Name you pick for this storage in Proxmox. |
 | `--tn_host` | TrueNAS IPv4 address or DNS name. Also the NFS server. |
-| `--tn_apikey` | TrueNAS API key. Needs rights to manage datasets and NFS shares. Not shown in `storage.cfg`. |
+| `--tn_apikey` | TrueNAS API key. Needs rights to manage datasets and NFS shares. Stored in `/etc/pve/priv/storage/<name>.truenas-apikey` (root only), not in `storage.cfg`. |
 | `--tn_parent` | Existing dataset that holds one child dataset per disk, e.g. `tank/pve`. Cannot be changed later. |
 | `--content rootdir` | Use for container disks. The only content type supported. |
 | `--tn_verify_tls 0` | Optional. Skip TLS certificate checks. For self-signed certificates. Default is on. |

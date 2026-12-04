@@ -32,14 +32,14 @@ sub plugindata {
     return {
         content => [ { rootdir => 1 }, { rootdir => 1 } ],
         format  => [ { subvol => 1 },  'subvol' ],
-        'sensitive-properties' => { tn_apikey => 1 },   # kept out of storage.cfg
+        'sensitive-properties' => { tn_apikey => 1 },   # stored in a root-only file
     };
 }
 
 sub properties {
     return {
         tn_host       => { description => "TrueNAS host or IPv4.", type => 'string' },
-        tn_apikey     => { description => "TrueNAS API key.", type => 'string' },
+        tn_apikey     => { description => "TrueNAS API key.", type => 'string', sensitive => 1, maxLength => 512 },
         tn_parent     => { description => "Parent dataset, e.g. tank/pve.", type => 'string' },
         tn_verify_tls => { description => "Verify the TrueNAS TLS certificate.", type => 'boolean', default => 1 },
     };
@@ -51,10 +51,76 @@ sub options {
         disable       => { optional => 1 },
         content       => { optional => 1 },
         tn_host       => { fixed => 1 },
-        tn_apikey     => {},
+        tn_apikey     => { optional => 1 },
         tn_parent     => { fixed => 1 },
         tn_verify_tls => { optional => 1 },
     };
+}
+
+# ---------- API key storage (root-only file, not storage.cfg) ----------
+
+sub _keyfile { my ($storeid) = @_; return "/etc/pve/priv/storage/$storeid.truenas-apikey"; }
+
+sub _write_key {
+    my ($storeid, $key) = @_;
+    make_path('/etc/pve/priv/storage', { mode => 0700 });
+    my $file = _keyfile($storeid);
+    my $old = umask(0077);
+    open(my $fh, '>', "$file.tmp") or do { umask($old); die "cannot write $file: $!\n" };
+    print $fh $key;
+    close($fh) or do { umask($old); die "cannot write $file: $!\n" };
+    umask($old);
+    chmod(0600, "$file.tmp");
+    rename("$file.tmp", $file) or die "cannot write $file: $!\n";
+}
+
+sub _read_key {
+    my ($storeid) = @_;
+    my $file = _keyfile($storeid);
+    return undef if !-e $file;
+    open(my $fh, '<', $file) or die "cannot read $file: $!\n";
+    local $/;
+    my $key = <$fh>;
+    close($fh);
+    $key =~ s/\s+$//;
+    return $key;
+}
+
+# Copy of the storage config with the API key filled in (file first, storage.cfg as fallback).
+sub _resolve {
+    my ($scfg, $storeid) = @_;
+    my %c = %$scfg;
+    my $key = _read_key($storeid);
+    $c{tn_apikey} = $key if defined $key && length $key;
+    die "no TrueNAS API key for storage '$storeid'\n" if !length($c{tn_apikey} // '');
+    return \%c;
+}
+
+sub on_add_hook {
+    my ($class, $storeid, $scfg, %sensitive) = @_;
+    if (defined $sensitive{tn_apikey}) {
+        _write_key($storeid, $sensitive{tn_apikey});
+    } elsif (!length($scfg->{tn_apikey} // '')) {
+        die "missing value for required option 'tn_apikey'\n";
+    }
+    return;
+}
+
+sub on_update_hook {
+    my ($class, $storeid, $scfg, %sensitive) = @_;
+    return if !exists $sensitive{tn_apikey};
+    if (defined $sensitive{tn_apikey}) {
+        _write_key($storeid, $sensitive{tn_apikey});
+    } else {
+        unlink(_keyfile($storeid));
+    }
+    return;
+}
+
+sub on_delete_hook {
+    my ($class, $storeid, $scfg) = @_;
+    unlink(_keyfile($storeid));
+    return;
 }
 
 # ---------- websocket JSON-RPC client ----------
@@ -162,7 +228,7 @@ sub _connect {
 
 sub _call {
     my ($scfg, $method, @params) = @_;
-    my $k = $scfg->{tn_host};
+    my $k = "$scfg->{tn_host}\0$scfg->{tn_apikey}";
     my $res;
     for my $try (1, 2) {
         $CONN{$k} //= _connect($scfg);
@@ -286,6 +352,7 @@ sub path {
 
 sub alloc_image {
     my ($class, $storeid, $scfg, $vmid, $fmt, $name, $size_kib) = @_;
+    $scfg = _resolve($scfg, $storeid);
     die "only subvol format is supported\n" if $fmt ne 'subvol';
     if (!$name) {
         my %used = map { ($_->{volid} =~ s/^.*://r) => 1 } @{ $class->list_images($storeid, $scfg, $vmid) };
@@ -313,6 +380,7 @@ sub alloc_image {
 
 sub free_image {
     my ($class, $storeid, $scfg, $volname, $isBase, $format) = @_;
+    $scfg = _resolve($scfg, $storeid);
     my (undef, $name) = $class->parse_volname($volname);
     eval { $class->_umount_vol($scfg, $storeid, $name) };
     warn $@ if $@;
@@ -324,6 +392,7 @@ sub free_image {
 
 sub list_images {
     my ($class, $storeid, $scfg, $vmid, $vollist, $cache) = @_;
+    $scfg = _resolve($scfg, $storeid);
     my $res = _call($scfg, 'pool.dataset.query',
         [ [ 'id', '^', "$scfg->{tn_parent}/" ] ], { extra => { flat => JSON::PP::true } });
     my @out;
@@ -340,6 +409,7 @@ sub list_images {
 
 sub status {
     my ($class, $storeid, $scfg, $cache) = @_;
+    $scfg = _resolve($scfg, $storeid);
     my $d = _get_ds($scfg, $scfg->{tn_parent}) or die "parent dataset $scfg->{tn_parent} not found\n";
     my $used  = $d->{used}{parsed}      // 0;
     my $avail = $d->{available}{parsed} // 0;
@@ -348,6 +418,7 @@ sub status {
 
 sub activate_storage {
     my ($class, $storeid, $scfg, $cache) = @_;
+    $scfg = _resolve($scfg, $storeid);
     _get_ds($scfg, $scfg->{tn_parent}) or die "parent dataset $scfg->{tn_parent} not found\n";
     make_path("/mnt/pve/$storeid");
     return 1;
@@ -357,6 +428,7 @@ sub deactivate_storage { return 1; }
 
 sub activate_volume {
     my ($class, $storeid, $scfg, $volname, $snapname, $cache) = @_;
+    $scfg = _resolve($scfg, $storeid);
     my (undef, $name) = $class->parse_volname($volname);
     $class->_mount_vol($scfg, $storeid, $name);
     return 1;
@@ -371,6 +443,7 @@ sub deactivate_volume {
 
 sub volume_resize {
     my ($class, $scfg, $storeid, $volname, $size, $running) = @_;
+    $scfg = _resolve($scfg, $storeid);
     my (undef, $name) = $class->parse_volname($volname);
     _call($scfg, 'pool.dataset.update', _ds($scfg, $name), { refquota => $size });
     return $size;
@@ -378,6 +451,7 @@ sub volume_resize {
 
 sub volume_size_info {
     my ($class, $scfg, $storeid, $volname, $timeout) = @_;
+    $scfg = _resolve($scfg, $storeid);
     my (undef, $name) = $class->parse_volname($volname);
     my $d = _get_ds($scfg, _ds($scfg, $name)) or die "dataset for $name not found\n";
     my $size = $d->{refquota}{parsed} // 0;
